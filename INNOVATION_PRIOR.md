@@ -56,13 +56,13 @@ the **prompt** instead (never the loss), so reasoning and non-reasoning examples
 
 ```jsonc
 "innovation_sft":     { "file_name": "<FILL: path to innovation_sft.jsonl>", ... },
-"innovation_distill": { "file_name": "<FILL: path to distill_sft.jsonl>",    ... }
+"innovation_maintain": { "file_name": "<FILL: path to maintain_sft.jsonl>",    ... }
 ```
 
 ## Train everything in ONE mixed run
 
 ```yaml
-dataset: innovation_sft,innovation_distill   # both, mixed in a single training
+dataset: innovation_sft,innovation_maintain   # both, mixed in a single training
 template: qwen3                              # or qwen3_5
 mask_history: false                          # per-turn `loss` flags do the folding
 # enable_thinking stays default (true); the non-reasoning rows carry
