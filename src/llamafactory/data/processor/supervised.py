@@ -59,13 +59,28 @@ class SupervisedDatasetProcessor(DatasetProcessor):
         videos: list["VideoInput"],
         audios: list["AudioInput"],
         loss_mask: Optional[list[bool]] = None,
+        enable_thinking: Optional[bool] = None,
     ) -> tuple[list[int], list[int]]:
         messages = self.template.mm_plugin.process_messages(prompt + response, images, videos, audios, self.processor)
         input_ids, labels = self.template.mm_plugin.process_token_ids(
             [], [], images, videos, audios, self.tokenizer, self.processor
         )
         discarding_history_cot = self.data_args.mask_history and not self.template.preserve_thinking
-        encoded_pairs = self.template.encode_multiturn(self.tokenizer, messages, system, tools, discarding_history_cot)
+        # Optional per-example thinking override: lets thinking and non-thinking examples coexist in
+        # ONE run. For a non-thinking (enable_thinking=False) reasoning-template turn the empty <think>
+        # block is emitted into the PROMPT (no loss), so the model never learns "open-think -> close
+        # immediately". Restored afterwards so it never leaks to the next example.
+        _prev_et = getattr(self.template, "enable_thinking", None)
+        _override_et = enable_thinking is not None and _prev_et is not None
+        if _override_et:
+            self.template.enable_thinking = enable_thinking
+        try:
+            encoded_pairs = self.template.encode_multiturn(
+                self.tokenizer, messages, system, tools, discarding_history_cot
+            )
+        finally:
+            if _override_et:
+                self.template.enable_thinking = _prev_et
         total_length = len(input_ids) + (1 if self.template.efficient_eos else 0)
 
         # Per-turn loss control: a `loss` flag on sharegpt turns produces `loss_mask`, one bool per
@@ -143,6 +158,11 @@ class SupervisedDatasetProcessor(DatasetProcessor):
                 videos=examples["_videos"][i] or [],
                 audios=examples["_audios"][i] or [],
                 loss_mask=(examples["_loss_mask"][i] if "_loss_mask" in examples else None),
+                enable_thinking=(
+                    None
+                    if "_enable_thinking" not in examples or examples["_enable_thinking"][i] in (None, -1)
+                    else bool(examples["_enable_thinking"][i])
+                ),
             )
             model_inputs["input_ids"].append(input_ids)
             model_inputs["attention_mask"].append([1] * len(input_ids))
@@ -187,6 +207,11 @@ class PackedSupervisedDatasetProcessor(SupervisedDatasetProcessor):
                 videos=examples["_videos"][i] or [],
                 audios=examples["_audios"][i] or [],
                 loss_mask=(examples["_loss_mask"][i] if "_loss_mask" in examples else None),
+                enable_thinking=(
+                    None
+                    if "_enable_thinking" not in examples or examples["_enable_thinking"][i] in (None, -1)
+                    else bool(examples["_enable_thinking"][i])
+                ),
             )
             length = len(input_ids)
             if length > self.data_args.cutoff_len:

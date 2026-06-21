@@ -125,6 +125,7 @@ class AlpacaDatasetConverter(DatasetConverter):
             "_system": example[self.dataset_attr.system] if self.dataset_attr.system else "",
             "_tools": example[self.dataset_attr.tools] if self.dataset_attr.tools else "",
             "_loss_mask": [],  # alpaca has no per-turn loss control; [] => default behaviour
+            "_enable_thinking": -1,  # -1 => use template default
             "_images": self._find_medias(example[self.dataset_attr.images]) if self.dataset_attr.images else None,
             "_videos": self._find_medias(example[self.dataset_attr.videos]) if self.dataset_attr.videos else None,
             "_audios": self._find_medias(example[self.dataset_attr.audios]) if self.dataset_attr.audios else None,
@@ -219,12 +220,16 @@ class SharegptDatasetConverter(DatasetConverter):
             prompt = aligned_messages[:-1]
             response = aligned_messages[-1:]
 
+        # Optional per-example thinking override (lets thinking and non-thinking examples share one
+        # training run): -1 = use the template default, 0 = force non-thinking, 1 = force thinking.
+        _et = example.get("enable_thinking", None)
         output = {
             "_prompt": prompt,
             "_response": response,
             "_system": system,
             "_tools": example[self.dataset_attr.tools] if self.dataset_attr.tools else "",
             "_loss_mask": loss_mask if not broken_data else [],
+            "_enable_thinking": -1 if _et is None else (1 if _et else 0),
             "_images": self._find_medias(example[self.dataset_attr.images]) if self.dataset_attr.images else None,
             "_videos": self._find_medias(example[self.dataset_attr.videos]) if self.dataset_attr.videos else None,
             "_audios": self._find_medias(example[self.dataset_attr.audios]) if self.dataset_attr.audios else None,
@@ -366,6 +371,7 @@ class OpenAIDatasetConverter(DatasetConverter):
             "_system": system,
             "_tools": tools,
             "_loss_mask": [],  # per-turn loss control is provided via the sharegpt format
+            "_enable_thinking": -1,  # -1 => use template default
             "_images": self._find_medias(example[self.dataset_attr.images]) if self.dataset_attr.images else None,
             "_videos": self._find_medias(example[self.dataset_attr.videos]) if self.dataset_attr.videos else None,
             "_audios": self._find_medias(example[self.dataset_attr.audios]) if self.dataset_attr.audios else None,
