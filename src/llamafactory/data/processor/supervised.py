@@ -58,6 +58,7 @@ class SupervisedDatasetProcessor(DatasetProcessor):
         images: list["ImageInput"],
         videos: list["VideoInput"],
         audios: list["AudioInput"],
+        loss_mask: Optional[list[bool]] = None,
     ) -> tuple[list[int], list[int]]:
         messages = self.template.mm_plugin.process_messages(prompt + response, images, videos, audios, self.processor)
         input_ids, labels = self.template.mm_plugin.process_token_ids(
@@ -66,10 +67,25 @@ class SupervisedDatasetProcessor(DatasetProcessor):
         discarding_history_cot = self.data_args.mask_history and not self.template.preserve_thinking
         encoded_pairs = self.template.encode_multiturn(self.tokenizer, messages, system, tools, discarding_history_cot)
         total_length = len(input_ids) + (1 if self.template.efficient_eos else 0)
-        if self.data_args.mask_history:
-            encoded_pairs = encoded_pairs[::-1]  # high priority for last turns
 
-        for turn_idx, (source_ids, target_ids) in enumerate(encoded_pairs):
+        # Per-turn loss control: a `loss` flag on sharegpt turns produces `loss_mask`, one bool per
+        # assistant turn in order. When supplied (and not trivially all-True) it decides, per turn,
+        # whether that turn contributes to the loss -- finer-grained than `mask_history`, which can
+        # only train the last turn. Like `mask_history` it also prioritises the trained (usually
+        # later) turns against cutoff truncation by building the sequence back-to-front.
+        use_loss_mask = bool(loss_mask) and not all(loss_mask)
+        if use_loss_mask:
+            turn_mask = list(loss_mask[: len(encoded_pairs)])
+            turn_mask += [True] * (len(encoded_pairs) - len(turn_mask))
+        else:
+            turn_mask = [True] * len(encoded_pairs)
+
+        reverse = self.data_args.mask_history or use_loss_mask
+        ordered_pairs = list(zip(encoded_pairs, turn_mask))
+        if reverse:
+            ordered_pairs = ordered_pairs[::-1]  # high priority for last turns
+
+        for turn_idx, ((source_ids, target_ids), train_turn) in enumerate(ordered_pairs):
             if total_length >= self.data_args.cutoff_len:
                 break
 
@@ -87,12 +103,14 @@ class SupervisedDatasetProcessor(DatasetProcessor):
             else:
                 source_label = [IGNORE_INDEX] * source_len
 
-            if self.data_args.mask_history and turn_idx != 0:  # train on the last turn only
+            if use_loss_mask:
+                target_label = target_ids if train_turn else [IGNORE_INDEX] * target_len
+            elif self.data_args.mask_history and turn_idx != 0:  # train on the last turn only
                 target_label = [IGNORE_INDEX] * target_len
             else:
                 target_label = target_ids
 
-            if self.data_args.mask_history:  # reversed sequences
+            if reverse:  # reversed sequences
                 input_ids = source_ids + target_ids + input_ids
                 labels = source_label + target_label + labels
             else:
@@ -124,6 +142,7 @@ class SupervisedDatasetProcessor(DatasetProcessor):
                 images=examples["_images"][i] or [],
                 videos=examples["_videos"][i] or [],
                 audios=examples["_audios"][i] or [],
+                loss_mask=(examples["_loss_mask"][i] if "_loss_mask" in examples else None),
             )
             model_inputs["input_ids"].append(input_ids)
             model_inputs["attention_mask"].append([1] * len(input_ids))
@@ -167,6 +186,7 @@ class PackedSupervisedDatasetProcessor(SupervisedDatasetProcessor):
                 images=examples["_images"][i] or [],
                 videos=examples["_videos"][i] or [],
                 audios=examples["_audios"][i] or [],
+                loss_mask=(examples["_loss_mask"][i] if "_loss_mask" in examples else None),
             )
             length = len(input_ids)
             if length > self.data_args.cutoff_len:

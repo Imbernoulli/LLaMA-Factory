@@ -124,6 +124,7 @@ class AlpacaDatasetConverter(DatasetConverter):
             "_response": response,
             "_system": example[self.dataset_attr.system] if self.dataset_attr.system else "",
             "_tools": example[self.dataset_attr.tools] if self.dataset_attr.tools else "",
+            "_loss_mask": [],  # alpaca has no per-turn loss control; [] => default behaviour
             "_images": self._find_medias(example[self.dataset_attr.images]) if self.dataset_attr.images else None,
             "_videos": self._find_medias(example[self.dataset_attr.videos]) if self.dataset_attr.videos else None,
             "_audios": self._find_medias(example[self.dataset_attr.audios]) if self.dataset_attr.audios else None,
@@ -156,6 +157,7 @@ class SharegptDatasetConverter(DatasetConverter):
             system = example[self.dataset_attr.system] if self.dataset_attr.system else ""
 
         aligned_messages = []
+        loss_mask = []  # per assistant-side turn: whether it contributes to the loss
         broken_data = False
         for turn_idx, message in enumerate(messages):
             if message[self.dataset_attr.role_tag] not in accept_tags[turn_idx % 2]:
@@ -169,6 +171,8 @@ class SharegptDatasetConverter(DatasetConverter):
                     "content": message[self.dataset_attr.content_tag],
                 }
             )
+            if turn_idx % 2 == 1:  # assistant-side turn (assistant / function)
+                loss_mask.append(bool(message.get("loss", True)))
 
         if (not self.dataset_attr.ranking and len(aligned_messages) % 2 != 0) or (
             self.dataset_attr.ranking and len(aligned_messages) % 2 == 0
@@ -220,6 +224,7 @@ class SharegptDatasetConverter(DatasetConverter):
             "_response": response,
             "_system": system,
             "_tools": example[self.dataset_attr.tools] if self.dataset_attr.tools else "",
+            "_loss_mask": loss_mask if not broken_data else [],
             "_images": self._find_medias(example[self.dataset_attr.images]) if self.dataset_attr.images else None,
             "_videos": self._find_medias(example[self.dataset_attr.videos]) if self.dataset_attr.videos else None,
             "_audios": self._find_medias(example[self.dataset_attr.audios]) if self.dataset_attr.audios else None,
@@ -360,6 +365,7 @@ class OpenAIDatasetConverter(DatasetConverter):
             "_response": response,
             "_system": system,
             "_tools": tools,
+            "_loss_mask": [],  # per-turn loss control is provided via the sharegpt format
             "_images": self._find_medias(example[self.dataset_attr.images]) if self.dataset_attr.images else None,
             "_videos": self._find_medias(example[self.dataset_attr.videos]) if self.dataset_attr.videos else None,
             "_audios": self._find_medias(example[self.dataset_attr.audios]) if self.dataset_attr.audios else None,
