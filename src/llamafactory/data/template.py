@@ -80,6 +80,7 @@ class Template:
         system: Optional[str] = None,
         tools: Optional[str] = None,
         discarding_history_cot: bool = False,  # only effect reasoning template
+        loss_mask: Optional[list[bool]] = None,  # only effect reasoning template
     ) -> list[tuple[list[int], list[int]]]:
         r"""Return multiple pairs of token ids representing prompts and responses respectively."""
         encoded_messages = self._encode(tokenizer, messages, system, tools)
@@ -443,6 +444,7 @@ class ReasoningTemplate(Template):
         system: Optional[str] = None,
         tools: Optional[str] = None,
         discarding_history_cot: bool = False,
+        loss_mask: Optional[list[bool]] = None,
     ) -> list[tuple[list[int], list[int]]]:
         messages = deepcopy(messages)
         if self.enable_thinking is False:  # remove all cot
@@ -464,6 +466,13 @@ class ReasoningTemplate(Template):
                 self.thought_words[0].strip() not in messages[i + 1]["content"]
                 and self.thought_words[1].strip() not in messages[i + 1]["content"]
             ):  # add empty cot
+                if loss_mask is not None and i // 2 < len(loss_mask) and not loss_mask[i // 2]:
+                    # A loss-masked (folded-history) turn is context, not a training target: render
+                    # it WITHOUT any think block, matching the official Qwen3/Qwen3.5 chat template,
+                    # which strips history thoughts entirely instead of leaving an empty think.
+                    # Injecting the empty think here would condition the model on empty-think
+                    # history blocks that never occur at inference time.
+                    continue
                 if not self.enable_thinking:  # do not compute loss
                     encoded_messages[i] += self.get_thought_word_ids(tokenizer)
                 else:  # do compute loss

@@ -114,3 +114,69 @@ def test_loss_mask_multi_action_current_round():
     assert '"x": 2' in trained
     n_trained_segments = trained.count('"name"')
     assert n_trained_segments == 2, f"expected 2 trained tool calls, got {n_trained_segments}"
+
+
+@pytest.mark.runs_on(["cpu", "mps", "cuda"])
+def test_loss_none_treated_as_train():
+    r"""A `loss: None` (pyarrow None-fill of an absent key in a mixed file) must mean "train".
+
+    When a jsonl file mixes flagged and unflagged examples, datasets/pyarrow schema unification can
+    materialize the absent `loss` key as None on every unflagged message. That must behave exactly
+    like an absent flag (train the turn) -- bool(None) would silently mask the whole example.
+    """
+    tokenizer, converter, processor = _build()
+    example = {
+        "conversations": [
+            {"from": "human", "value": "Improve the model."},
+            {"from": "gpt", "value": "Round 1 answer A.", "loss": None},
+            {"from": "observation", "value": "result 1"},
+            {"from": "gpt", "value": "Round 2 answer B.", "loss": None},
+        ]
+    }
+    out, input_ids, labels = _run(converter, processor, example)
+    assert out["_loss_mask"] == [True, True]
+    trained = _trained_text(tokenizer, input_ids, labels)
+    assert "Round 1 answer A." in trained and "Round 2 answer B." in trained
+
+
+QWEN3 = os.getenv("QWEN3", "Qwen/Qwen3-0.6B")
+
+
+def _build_qwen3():
+    tokenizer = AutoTokenizer.from_pretrained(QWEN3)
+    data_args = DataArguments(template="qwen3", cutoff_len=8192)
+    template = get_template_and_fix_tokenizer(tokenizer, data_args)
+    attr = DatasetAttr(load_from="file", dataset_name="t", formatting="sharegpt")
+    attr.messages = "conversations"
+    attr.tools = None
+    converter = SharegptDatasetConverter(dataset_attr=attr, data_args=data_args)
+    processor = SupervisedDatasetProcessor(
+        template=template, tokenizer=tokenizer, processor=None, data_args=data_args
+    )
+    return tokenizer, converter, processor
+
+
+@pytest.mark.runs_on(["cpu", "mps", "cuda"])
+def test_folded_turn_renders_without_empty_think():
+    r"""A loss-masked history turn must NOT get an empty think block injected into the context.
+
+    The official Qwen3/Qwen3.5 chat templates strip history thoughts entirely at inference time;
+    injecting `<think>\n\n</think>` into folded (loss=False) turns would condition the model on
+    empty-think history blocks it never sees at inference.
+    """
+    tokenizer, converter, processor = _build_qwen3()
+    example = {
+        "conversations": [
+            {"from": "human", "value": "Problem statement."},
+            {"from": "gpt", "value": "Rung 1 answer, think removed by folding.", "loss": False},
+            {"from": "human", "value": "feedback: score 0.5"},
+            {"from": "gpt", "value": "<think>\nreal reasoning\n</think>\n\nRung 2 answer.", "loss": True},
+        ]
+    }
+    out, input_ids, labels = _run(converter, processor, example)
+    full = tokenizer.decode(input_ids, skip_special_tokens=False)
+    assert full.count("<think>") == 1, f"history turn must carry no think block, got: {full!r}"
+    assert "<think>\n\n</think>" not in full
+    trained = _trained_text(tokenizer, input_ids, labels)
+    assert "real reasoning" in trained and "Rung 2 answer." in trained
+    assert "Rung 1 answer" not in trained

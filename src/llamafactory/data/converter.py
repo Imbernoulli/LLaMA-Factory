@@ -173,7 +173,12 @@ class SharegptDatasetConverter(DatasetConverter):
                 }
             )
             if turn_idx % 2 == 1:  # assistant-side turn (assistant / function)
-                loss_mask.append(bool(message.get("loss", True)))
+                # pyarrow/datasets schema unification can materialize an ABSENT `loss` key as None
+                # (a file mixing flagged and unflagged examples gets one unified message struct).
+                # Absent and None must both mean "train this turn"; bool(None) would silently flip
+                # every unflagged turn to masked, training those examples with zero loss.
+                loss_flag = message.get("loss")
+                loss_mask.append(True if loss_flag is None else bool(loss_flag))
 
         if (not self.dataset_attr.ranking and len(aligned_messages) % 2 != 0) or (
             self.dataset_attr.ranking and len(aligned_messages) % 2 == 0

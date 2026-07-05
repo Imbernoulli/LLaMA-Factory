@@ -75,8 +75,11 @@ class SupervisedDatasetProcessor(DatasetProcessor):
         if _override_et:
             self.template.enable_thinking = enable_thinking
         try:
+            # loss_mask is also forwarded to the template: a loss-masked (folded-history) turn is
+            # rendered WITHOUT an injected empty think block, so the context matches what the
+            # official reasoning chat templates produce at inference time.
             encoded_pairs = self.template.encode_multiturn(
-                self.tokenizer, messages, system, tools, discarding_history_cot
+                self.tokenizer, messages, system, tools, discarding_history_cot, loss_mask=loss_mask
             )
         finally:
             if _override_et:

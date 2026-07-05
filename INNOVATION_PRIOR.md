@@ -13,11 +13,15 @@ Tests: `tests/data/processor/test_loss_mask.py`, `tests/data/processor/test_enab
 ### 1. Per-turn `loss` flag  (a `"loss": false` on any sharegpt turn)
 
 ```json
-{"from": "function_call", "value": "<think>\n\n</think>\n\n...", "loss": false}
+{"from": "function_call", "value": "...folded turn, think block removed entirely...", "loss": false}
 ```
 
 The turn stays in the context but is **excluded from the loss**. This is finer-grained than
 `mask_history` (which can only train *all* turns or *only the last* turn).
+
+> **Convention:** remove the `<think>...</think>` block *entirely* from folded (`loss:false`)
+> turns. The processor renders such turns **without** any think block (see fix 2 below), matching
+> what the official Qwen3/Qwen3.5 chat templates show the model at inference time.
 
 **Why.** We fold multi-turn data so the model learns to derive the *current* round against a
 reasoning-stripped history: the prior rounds are kept as context with their `<think>` emptied, and
@@ -71,6 +75,30 @@ mask_history: false                          # per-turn `loss` flags do the fold
 
 The per-turn `loss` (folding) and per-example `enable_thinking` (reasoning vs not) are baked into
 the data, so a single global config trains all of it correctly together.
+
+## Fixes (2026-07)
+
+Two bugs found by auditing the branch against the real training files:
+
+1. **`loss: null` must mean "train"** (`converter.py`). A jsonl that mixes flagged and unflagged
+   examples gets ONE unified pyarrow message struct, so the absent `loss` key materializes as
+   `None` on every unflagged message (or, depending on the datasets version and which kind of
+   example lands in the first arrow block, the load crashes outright with a schema-cast error).
+   `bool(None)` is `False`, which silently masked EVERY turn of every unflagged example — those
+   examples trained with zero loss and no warning. Absent and `None` are now both treated as
+   `True`. **Belt-and-braces on the data side:** write an explicit `"loss": true` on every
+   assistant turn of a file that uses the flag anywhere, so the schema is uniform and the load
+   can never depend on row order or datasets version.
+
+2. **Folded turns no longer get an empty think injected** (`template.py`, `supervised.py`).
+   `ReasoningTemplate` injects `<think>\n\n</think>\n\n` into any assistant turn that carries no
+   think words — so deleting the empty think from folded history in the DATA was a token-level
+   no-op: the template put it right back at encode time, conditioning the model on empty-think
+   history blocks that never occur at inference (official Qwen3/Qwen3.5 templates strip history
+   thoughts entirely). The loss mask is now forwarded to `encode_multiturn`, and `loss:false`
+   turns render **without** any think block. Trained targets are unchanged.
+
+Regression tests: `test_loss_none_treated_as_train`, `test_folded_turn_renders_without_empty_think`.
 
 ## Run the tests
 
